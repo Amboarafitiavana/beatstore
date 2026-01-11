@@ -1,0 +1,183 @@
+from rest_framework import viewsets, permissions  # outils DRF
+from rest_framework.views import APIView
+from rest_framework.response import Response
+from rest_framework import status
+from rest_framework.exceptions import ValidationError
+from .models import User, Beat, AudioFile, Sale, License
+from .serializers import RegisterSerializer,UserSerializer, BeatSerializer, AudioFileSerializer, SaleSerializer, LicenseSerializer
+from .permissions import IsAdminOrReadOnly, IsAuthenticatedOrReadOnly, IsAdminUser, SalePermission, CanPurchase, CanAccessAudioFile
+from rest_framework_simplejwt.tokens import RefreshToken
+
+class RegisterView(APIView):
+    """
+    Endpoint d'inscription avec auto-login.
+    """
+
+    # Tout le monde peut s'inscrire
+    permission_classes = [permissions.AllowAny]
+
+    def post(self, request):
+        serializer = RegisterSerializer(data=request.data)
+
+        if serializer.is_valid():
+            # 1️⃣ Création du user
+            user = serializer.save()
+
+            # 2️⃣ Génération des tokens JWT
+            refresh = RefreshToken.for_user(user)
+
+            # 3️⃣ Réponse avec auto-login
+            return Response(
+                {
+                    "user": {
+                        "id": user.id,
+                        "username": user.username,
+                        "email": user.email,
+                    },
+                    "access": str(refresh.access_token),
+                    "refresh": str(refresh),
+                },
+                status=status.HTTP_201_CREATED
+            )
+
+        # Si données invalides
+        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+
+class UserViewSet(viewsets.ModelViewSet):
+    queryset = User.objects.all()  # tous les utilisateurs
+    serializer_class = UserSerializer
+    permission_classes = [IsAdminUser]  # seuls les admins peuvent gerer les users
+
+
+class BeatViewSet(viewsets.ModelViewSet):
+    queryset = Beat.objects.all()
+    serializer_class = BeatSerializer # transformer le Model en fichier JSON
+    permission_classes = [
+        permissions.IsAuthenticated,
+        IsAdminOrReadOnly  # admin: gérer tous
+    ]
+    def get_queryset(self):
+        return Beat.objects.all().order_by('-created_at')
+    
+    def perform_create(self, serializer):
+        serializer.save(created_by=self.request.user)
+        print(f"Beat ajouté par {self.request.user}")
+
+
+
+class AudioFileViewSet(viewsets.ModelViewSet):
+    """
+    Gère les fichiers audio liés aux beats
+    """
+    serializer_class = AudioFileSerializer
+
+    #  Sécurité globale
+    permission_classes = [
+        permissions.IsAuthenticated,
+        CanAccessAudioFile
+    ]
+
+    def get_queryset(self):
+        """
+        Détermine quels fichiers audio sont visibles
+        """
+        user = self.request.user
+        licensed_beats = License.objects.filter(user=user).values_list('beat_id', flat=True)
+        
+        if user.is_staff:
+            return AudioFile.objects.all()
+        
+        return AudioFile.objects.filter(beat_id__in=licensed_beats)
+    
+    def perform_create(self, serializer):
+        """
+        Lors d’un POST (upload audio)
+        """
+        serializer.save()
+
+
+class SaleViewSet(viewsets.ModelViewSet):
+    serializer_class = SaleSerializer
+    permission_classes = [CanPurchase]
+
+    def get_queryset(self):
+        user = self.request.user
+
+        # Admin → voit tout
+        if user.is_staff:
+            return Sale.objects.all()
+
+        # Client → voit ses achats
+        return Sale.objects.filter(user=user)
+
+    def perform_create(self, serializer):
+        user = self.request.user
+
+        # 1️⃣ Données envoyées par le client
+        beat_id = self.request.data.get("beat_id")
+        license_type = self.request.data.get("license_type")
+
+        if not beat_id or not license_type:
+            raise ValidationError("beat_id et license_type sont requis")
+
+        # 2️⃣ Récupération du beat
+        try:
+            beat = Beat.objects.get(id=beat_id)
+        except Beat.DoesNotExist:
+            raise ValidationError("Beat introuvable")
+
+        # 3️⃣ Calcul du prix selon licence
+        if license_type == "basic":
+            price = beat.price_basic
+        elif license_type == "premium":
+            price = beat.price_premium
+        elif license_type == "exclusive":
+            price = beat.price_exclusive
+        else:
+            raise ValidationError("Type de licence invalide")
+
+        # 4️⃣ Vérifier si déjà acheté
+        if License.objects.filter(
+            user=user,
+            beat=beat,
+            license_type=license_type
+        ).exists():
+            raise ValidationError("Licence déjà achetée")
+
+        # 5️⃣ Création de la vente
+        sale = serializer.save(
+            user=user,
+            beat=beat,
+            price_paid=price
+        )
+
+        # 6️⃣ Création de la licence
+        License.objects.create(
+            user=user,
+            beat=beat,
+            license_type=license_type
+        )
+
+        return sale
+        
+    
+class LicenseViewSet(viewsets.ModelViewSet):
+    """
+    Gère les licences (basic, premieum, exclusive)
+    """
+    
+    serializer_class = LicenseSerializer
+
+    permission_classes = [
+        permissions.IsAuthenticated,
+        IsAdminOrReadOnly
+    ]
+    def get_queryset(self):
+        """
+        Détermine quels fichiers audio sont visibles
+        """
+        if self.request.user.is_staff:
+            return License.objects.all()
+        
+        return License.objects.filter(user=self.request.user)
