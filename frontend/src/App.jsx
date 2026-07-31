@@ -1,12 +1,16 @@
 import Home from "./pages/Home";
+import {BrowserRouter, Route, Routes} from "react-router-dom";
+import NotFound from "./pages/NotFound";
 
 function App() {
-
   return (
     <>
-    <div className="bg-red-100 h-screen">
-      <Home />
-    </div>
+    <BrowserRouter>
+      <Routes>
+        <Route index element={<Home />} />
+        <Route path="*" element={<NotFound />} />
+      </Routes>
+    </BrowserRouter>
     </>
   )
 }
