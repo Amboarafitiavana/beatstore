@@ -3,10 +3,19 @@ from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
 from rest_framework.exceptions import ValidationError
+from rest_framework_simplejwt.views import TokenObtainPairView
 from .models import User, Beat, AudioFile, Sale, License
-from .serializers import RegisterSerializer,UserSerializer, BeatSerializer, AudioFileSerializer, SaleSerializer, LicenseSerializer
-from .permissions import IsAdminOrReadOnly, IsAuthenticatedOrReadOnly, IsAdminUser, SalePermission, CanPurchase, CanAccessAudioFile
-from rest_framework_simplejwt.tokens import RefreshToken
+from .serializers import RegisterSerializer, UserSerializer, BeatSerializer, AudioFileSerializer, SaleSerializer, LicenseSerializer, MyTokenObtainPairSerializer
+from .permissions import IsAdminOrReadOnly, IsAuthenticatedOrReadOnly, IsAdminUser, SalePermission, CanAccessAudioFile
+
+
+class MyTokenObtainPairView(TokenObtainPairView):
+    """
+    Endpoint /api/token/ — identique à SimpleJWT, mais renvoie un JWT
+    enrichi (username, role, is_staff). Voir MyTokenObtainPairSerializer.
+    """
+    serializer_class = MyTokenObtainPairSerializer
+
 
 class RegisterView(APIView):
     """
@@ -23,8 +32,9 @@ class RegisterView(APIView):
             # 1️⃣ Création du user
             user = serializer.save()
 
-            # 2️⃣ Génération des tokens JWT
-            refresh = RefreshToken.for_user(user)
+            # 2️⃣ Génération des tokens JWT (mêmes claims enrichis que le login,
+            #    pour que le frontend gère inscription et connexion de la même façon)
+            refresh = MyTokenObtainPairSerializer.get_token(user)
 
             # 3️⃣ Réponse avec auto-login
             return Response(
@@ -52,27 +62,30 @@ class UserViewSet(viewsets.ModelViewSet):
 
 class BeatViewSet(viewsets.ModelViewSet):
     queryset = Beat.objects.all()
-    serializer_class = BeatSerializer # transformer le Model en fichier JSON
-    permission_classes = [
-        permissions.IsAuthenticated,
-        IsAdminOrReadOnly  # admin: gérer tous
-    ]
+    serializer_class = BeatSerializer  # transformer le Model en fichier JSON
+    # Catalogue public : la lecture ne doit PAS être derrière une auth,
+    # sinon la vitrine est invisible pour un visiteur non connecté.
+    # IsAdminOrReadOnly gère déjà : lecture = tout le monde, écriture = admin.
+    permission_classes = [IsAdminOrReadOnly]
+
     def get_queryset(self):
         return Beat.objects.all().order_by('-created_at')
-    
+
     def perform_create(self, serializer):
         serializer.save(created_by=self.request.user)
         print(f"Beat ajouté par {self.request.user}")
 
 
-
 class AudioFileViewSet(viewsets.ModelViewSet):
     """
-    Gère les fichiers audio liés aux beats
+    Gère les fichiers audio liés aux beats.
+
+    Règle métier : l'upload (POST/PUT/DELETE) est réservé aux admins
+    (beatmaker). La lecture dépend du type de fichier (preview/full)
+    et de la possession d'une licence — voir CanAccessAudioFile.
     """
     serializer_class = AudioFileSerializer
 
-    #  Sécurité globale
     permission_classes = [
         permissions.IsAuthenticated,
         CanAccessAudioFile
@@ -84,22 +97,31 @@ class AudioFileViewSet(viewsets.ModelViewSet):
         """
         user = self.request.user
         licensed_beats = License.objects.filter(user=user).values_list('beat_id', flat=True)
-        
+
         if user.is_staff:
             return AudioFile.objects.all()
-        
+
         return AudioFile.objects.filter(beat_id__in=licensed_beats)
-    
+
     def perform_create(self, serializer):
         """
-        Lors d’un POST (upload audio)
+        Lors d'un POST (upload audio) — accessible uniquement au staff
+        grâce à CanAccessAudioFile.has_permission
         """
         serializer.save()
 
 
 class SaleViewSet(viewsets.ModelViewSet):
+    """
+    Vente d'un beat sous licence.
+
+    Permission : SalePermission (cf. core/permissions.py)
+    - POST : client ou admin
+    - GET : client (ses ventes) / admin (toutes)
+    - PUT/PATCH/DELETE : réservé à l'admin (jamais au client)
+    """
     serializer_class = SaleSerializer
-    permission_classes = [CanPurchase]
+    permission_classes = [permissions.IsAuthenticated, SalePermission]
 
     def get_queryset(self):
         user = self.request.user
@@ -160,24 +182,30 @@ class SaleViewSet(viewsets.ModelViewSet):
         )
 
         return sale
-        
-    
+
+
 class LicenseViewSet(viewsets.ModelViewSet):
     """
-    Gère les licences (basic, premieum, exclusive)
+    Gère les licences (basic, premium, exclusive).
+
+    Une licence est une preuve d'achat : elle est créée automatiquement
+    par SaleViewSet.perform_create. Le client ne peut que la consulter
+    (IsAdminOrReadOnly bloque déjà l'écriture aux non-admins — c'était
+    déjà correct dans la version précédente).
     """
-    
+
     serializer_class = LicenseSerializer
 
     permission_classes = [
         permissions.IsAuthenticated,
         IsAdminOrReadOnly
     ]
+
     def get_queryset(self):
         """
-        Détermine quels fichiers audio sont visibles
+        Détermine quelles licences sont visibles
         """
         if self.request.user.is_staff:
             return License.objects.all()
-        
+
         return License.objects.filter(user=self.request.user)
