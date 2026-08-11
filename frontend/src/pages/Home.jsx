@@ -3,11 +3,6 @@ import MainHeader from "../components/MainHeader";
 import BeatCard from "../components/BeatCard";
 import { getBeats } from "../lib/beatService";
 
-/*
-  Home.jsx
-  Page d'accueil / catalogue public de Beatstore.
-  Accessible sans connexion (voir core/permissions.py::IsAdminOrReadOnly).
-*/
 
 export default function Home() {
   const [beats, setBeats] = useState([]);
