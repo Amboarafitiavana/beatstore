@@ -1,8 +1,13 @@
+import { Link } from "react-router-dom";
+
 export default function BeatCard({ beat }) {
   const startingPrice = Number(beat.price_basic).toFixed(2);
 
   return (
-    <div className="bg-neutral-900 border border-neutral-800 rounded-lg overflow-hidden hover:border-blue-500 transition-colors duration-300">
+    <Link
+      to={`/beats/${beat.id}`}
+      className="block bg-neutral-900 border border-neutral-800 rounded-lg overflow-hidden hover:border-blue-500 transition-colors duration-300"
+    >
       <div className="aspect-square bg-neutral-800">
         {beat.cover_image ? (
           <img
@@ -26,6 +31,6 @@ export default function BeatCard({ beat }) {
           À partir de {startingPrice} €
         </p>
       </div>
-    </div>
+    </Link>
   );
 }

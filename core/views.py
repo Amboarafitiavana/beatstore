@@ -3,6 +3,7 @@ from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
 from rest_framework.exceptions import ValidationError
+from django.db.models import Q
 from rest_framework_simplejwt.views import TokenObtainPairView
 from .models import User, Beat, AudioFile, Sale, License
 from .serializers import RegisterSerializer, UserSerializer, BeatSerializer, AudioFileSerializer, SaleSerializer, LicenseSerializer, MyTokenObtainPairSerializer
@@ -93,15 +94,35 @@ class AudioFileViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         """
-        Détermine quels fichiers audio sont visibles
+        Détermine quels fichiers audio sont visibles.
+
+        Règle métier (debug.md) :
+        - Admin → tout
+        - Preview → visible par TOUT utilisateur authentifié, peu importe
+          s'il a acheté le beat ou non
+        - Full → uniquement si une licence a été achetée pour ce beat
+
+        ⚠️ Correction : la version précédente filtrait la queryset entière
+        (preview inclus) par les beats déjà licenciés, ce qui cachait les
+        previews à quiconque n'avait rien acheté — cassant la vitrine.
         """
         user = self.request.user
-        licensed_beats = License.objects.filter(user=user).values_list('beat_id', flat=True)
 
         if user.is_staff:
-            return AudioFile.objects.all()
+            queryset = AudioFile.objects.all()
+        else:
+            licensed_beats = License.objects.filter(user=user).values_list('beat_id', flat=True)
+            queryset = AudioFile.objects.filter(
+                Q(file_type='preview') | Q(beat_id__in=licensed_beats)
+            )
 
-        return AudioFile.objects.filter(beat_id__in=licensed_beats)
+        # Filtre optionnel par beat (utilisé par la page détail :
+        # GET /api/audiofiles/?beat=<id>)
+        beat_id = self.request.query_params.get('beat')
+        if beat_id:
+            queryset = queryset.filter(beat_id=beat_id)
+
+        return queryset
 
     def perform_create(self, serializer):
         """
